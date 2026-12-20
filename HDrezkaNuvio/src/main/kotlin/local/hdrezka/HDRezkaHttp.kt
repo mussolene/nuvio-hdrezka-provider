@@ -7,6 +7,7 @@ import com.lagradost.cloudstream3.app
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.jsoup.nodes.Document
+import java.io.IOException
 import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -43,6 +44,9 @@ internal object HDRezkaHttp {
         }
         val challenge = response.document.selectFirst("#anubis_challenge")?.text()?.trim()
         if (challenge.isNullOrEmpty()) {
+            if (response.code in 500..599) {
+                throw IOException("HDRezka: HTTP ${response.code}, сайт не вернул страницу")
+            }
             check(response.isSuccessful && response.text.isNotBlank()) {
                 "HDRezka: HTTP ${response.code}, сайт не вернул страницу"
             }

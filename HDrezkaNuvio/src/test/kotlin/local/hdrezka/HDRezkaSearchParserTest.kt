@@ -1,5 +1,8 @@
 package local.hdrezka
 
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 import org.jsoup.Jsoup
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -8,6 +11,30 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HDRezkaSearchParserTest {
+    private val cards = listOf(
+        HDRezkaSearchCard("Шаги", "/a", "", HDRezkaSearchType.MOVIE, 2019, null),
+        HDRezkaSearchCard("Сводные сестры", "/b", "", HDRezkaSearchType.MOVIE, 2026, null)
+    )
+
+    @Test
+    fun keepsOtherTitlesAfterServiceError() = runBlocking {
+        val aliases = HDRezkaSearchParser.aliases("Steps", cards) {
+            if (it == "/a") throw IOException("HTTP 503")
+            "Steps"
+        }
+        assertEquals(listOf(cards[1] to "Steps"), aliases)
+    }
+
+    @Test(expected = CancellationException::class)
+    fun propagatesCancellation() {
+        runBlocking { HDRezkaSearchParser.aliases("Steps", cards) { throw CancellationException() } }
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun propagatesExpiredSession() {
+        runBlocking { HDRezkaSearchParser.aliases("Steps", cards) { error("Сеанс истек") } }
+    }
+
     @Test
     fun parsesMovieTitleAndYear() {
         val document = Jsoup.parse(

@@ -16,6 +16,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import android.util.Log
+import java.io.IOException
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.*
@@ -74,6 +75,32 @@ internal object HDRezkaSearchParser {
 
     fun needsOriginalTitle(query: String): Boolean = query.any { it in 'A'..'Z' || it in 'a'..'z' }
 
+    suspend fun aliases(
+        query: String,
+        cards: List<HDRezkaSearchCard>,
+        fetchTitle: suspend (String) -> String?
+    ): List<Pair<HDRezkaSearchCard, String>> {
+        if (!needsOriginalTitle(query)) return emptyList()
+        val limit = Semaphore(3)
+        return coroutineScope {
+            cards.map { card ->
+                async {
+                    val original = if (cards.size > 1) {
+                        try {
+                            limit.withPermit { fetchTitle(card.href) }
+                        } catch (_: IOException) {
+                            // Недоступна только дополнительная карточка. Основной результат уже получен.
+                            null
+                        }
+                    } else null
+                    matchingTitle(query, cards.size, original)
+                        ?.takeUnless { it.equals(card.title, ignoreCase = true) }
+                        ?.let { card to it }
+                }
+            }.awaitAll().filterNotNull()
+        }
+    }
+
     fun matchingTitle(query: String, resultCount: Int, originalTitle: String?): String? {
         if (!needsOriginalTitle(query)) return null
         return if (resultCount == 1) query.trim() else originalTitle
@@ -120,35 +147,10 @@ class HDRezkaProvider : MainAPI() {
         if (cards.isEmpty()) return emptyList()
 
         val results = cards.map { it.toSearchResult() }.toMutableList()
-        if (HDRezkaSearchParser.needsOriginalTitle(query)) {
-            val limit = Semaphore(3)
-            val aliases = coroutineScope {
-                cards.map { card ->
-                    async {
-                        val originalTitle = if (cards.size > 1) {
-                            limit.withPermit {
-                                HDRezkaSearchParser.originalTitle(
-                                    HDRezkaHttp.getDocument(card.href)
-                                )
-                            }
-                        } else {
-                            null
-                        }
-                        val matchingTitle = HDRezkaSearchParser.matchingTitle(
-                            query,
-                            cards.size,
-                            originalTitle
-                        )
-                        if (matchingTitle != null && !matchingTitle.equals(card.title, ignoreCase = true)) {
-                            card.toSearchResult(matchingTitle)
-                        } else {
-                            null
-                        }
-                    }
-                }.awaitAll().filterNotNull()
-            }
-            results.addAll(0, aliases)
+        val aliases = HDRezkaSearchParser.aliases(query, cards) { href ->
+            HDRezkaSearchParser.originalTitle(HDRezkaHttp.getDocument(href))
         }
+        results.addAll(0, aliases.map { (card, title) -> card.toSearchResult(title) })
         return results
     }
 
